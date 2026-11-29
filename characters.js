@@ -1,542 +1,634 @@
 
-/* ==========================================
+/* ==================================================
    KRITHIK'S TPS WAR GAME
    FILE 5: src/characters.js
-   CHARACTER MANAGEMENT SYSTEM
-   ========================================== */
+   PHOTOREALISTIC CHARACTER SYSTEM
+   ================================================== */
 
 import * as THREE from "three";
+
+import { SkeletonUtils } from
+  "three/addons/utils/SkeletonUtils.js";
+
 import { GAME_CONFIG, TEAM_COLORS } from "./config.js";
 import { assets } from "./assets.js";
 
-// ==========================================
+// ==================================================
+// CHARACTER MODEL CONFIGURATION
+// ==================================================
+
+const CHARACTER_MODELS = {
+
+  // All three paths must point to real male soldier
+  // models with compatible skeletons and animations.
+
+  player: "./assets/models/soldier.glb",
+
+  blue: "./assets/models/soldier.glb",
+
+  red: "./assets/models/soldier.glb"
+
+};
+
+const CHARACTER_HEIGHT = 1.8;
+
+// ==================================================
 // CHARACTER MANAGER
-// ==========================================
+// ==================================================
 
 class CharacterManager {
 
   constructor() {
-    this.lobbyCharacters = [];
-    this.combatCharacters = [];
+
     this.player = null;
 
-    this.clock = new THREE.Clock();
+    this.lobbyCharacters = [];
+    this.combatCharacters = [];
+
+    this.modelLoaded = false;
+
+    this.animations = new Map();
+
   }
 
-  // ========================================
-  // CREATE A BASIC HUMANOID CHARACTER
-  // Used until a detailed external model loads
-  // ========================================
+  // ==================================================
+  // LOAD REALISTIC SOLDIER MODEL
+  // ==================================================
 
-  createBasicCharacter(options = {}) {
+  async loadCharacterModel() {
+
+    if (this.modelLoaded) return true;
+
+    const modelURL = CHARACTER_MODELS.player;
+
+    try {
+
+      const asset = await assets.loadModel(
+        "photorealistic-soldier",
+        modelURL
+      );
+
+      if (!asset || !asset.scene) {
+        throw new Error("Soldier model is empty.");
+      }
+
+      this.modelLoaded = true;
+
+      this.animations.set(
+        "soldier",
+        asset.animations || []
+      );
+
+      console.log(
+        "Photorealistic soldier model loaded successfully."
+      );
+
+      console.log(
+        "Available animations:",
+        (asset.animations || []).map(a => a.name)
+      );
+
+      return true;
+
+    } catch (error) {
+
+      console.error(
+        "Unable to load soldier model.",
+        error
+      );
+
+      throw new Error(
+        "Soldier model unavailable. Check the GLB path and asset hosting."
+      );
+
+    }
+
+  }
+
+  // ==================================================
+  // PREPARE MODEL
+  // ==================================================
+
+  prepareModel(model) {
+
+    model.traverse(object => {
+
+      if (!object.isMesh) return;
+
+      object.castShadow = true;
+      object.receiveShadow = true;
+
+      object.frustumCulled = true;
+
+      if (object.material) {
+
+        const materials = Array.isArray(object.material)
+          ? object.material
+          : [object.material];
+
+        for (const material of materials) {
+
+          material.needsUpdate = true;
+
+          if (material.map) {
+            material.map.colorSpace = THREE.SRGBColorSpace;
+          }
+
+        }
+
+      }
+
+    });
+
+    // Normalize model height while preserving proportions.
+
+    const initialBox = new THREE.Box3().setFromObject(model);
+
+    const initialSize = new THREE.Vector3();
+
+    initialBox.getSize(initialSize);
+
+    if (initialSize.y > 0) {
+
+      const scale = CHARACTER_HEIGHT / initialSize.y;
+
+      model.scale.multiplyScalar(scale);
+
+    }
+
+    // Put the feet at ground level.
+
+    const normalizedBox = new THREE.Box3().setFromObject(model);
+
+    model.position.y -= normalizedBox.min.y;
+
+    return model;
+
+  }
+
+  // ==================================================
+  // FIND ANIMATION
+  // ==================================================
+
+  findAnimation(animations, keywords) {
+
+    if (!animations || animations.length === 0) {
+      return null;
+    }
+
+    return animations.find(clip => {
+
+      const name = clip.name.toLowerCase();
+
+      return keywords.some(keyword =>
+        name.includes(keyword)
+      );
+
+    }) || null;
+
+  }
+
+  // ==================================================
+  // CREATE ANIMATED CHARACTER
+  // ==================================================
+
+  createCharacter(options = {}) {
+
+    if (!this.modelLoaded) {
+
+      throw new Error(
+        "Load the soldier model before creating characters."
+      );
+
+    }
 
     const {
+
       name = "Soldier",
       team = "blue",
-      isPlayer = false,
-      skinColor = 0xb98260,
-      uniformColor = null
+      isPlayer = false
+
     } = options;
 
-    const group = new THREE.Group();
-
-    group.name = name;
-
-    const teamColor = team === "red"
-      ? TEAM_COLORS.RED
-      : TEAM_COLORS.BLUE;
-
-    const clothesColor = uniformColor || teamColor;
-
-    const skinMaterial = new THREE.MeshStandardMaterial({
-      color: skinColor,
-      roughness: 0.85
-    });
-
-    const uniformMaterial = new THREE.MeshStandardMaterial({
-      color: clothesColor,
-      roughness: 0.9
-    });
-
-    const darkMaterial = new THREE.MeshStandardMaterial({
-      color: 0x20252b,
-      roughness: 0.95
-    });
-
-    const bootMaterial = new THREE.MeshStandardMaterial({
-      color: 0x11151a,
-      roughness: 1
-    });
-
-    // Body
-    const body = new THREE.Mesh(
-      new THREE.CapsuleGeometry(0.32, 0.65, 5, 10),
-      uniformMaterial
+    const asset = assets.models.get(
+      "photorealistic-soldier"
     );
 
-    body.position.y = 1.35;
-    body.castShadow = true;
-    body.receiveShadow = true;
-    group.add(body);
+    if (!asset || !asset.scene) {
+      throw new Error("Soldier model is not available.");
+    }
 
-    // Head
-    const head = new THREE.Mesh(
-      new THREE.SphereGeometry(0.23, 16, 12),
-      skinMaterial
-    );
+    // SkeletonUtils.clone is important for independently
+    // animated skinned characters.
 
-    head.position.y = 2.08;
-    head.castShadow = true;
-    group.add(head);
+    const model = SkeletonUtils.clone(asset.scene);
 
-    // Helmet
-    const helmet = new THREE.Mesh(
-      new THREE.SphereGeometry(
-        0.255,
-        16,
-        12,
-        0,
-        Math.PI * 2,
-        0,
-        Math.PI * 0.55
-      ),
-      darkMaterial
-    );
+    this.prepareModel(model);
 
-    helmet.position.y = 2.15;
-    helmet.castShadow = true;
-    group.add(helmet);
+    const character = new THREE.Group();
 
-    // Arms
-    const armGeometry = new THREE.CapsuleGeometry(
-      0.105,
-      0.55,
-      4,
-      8
-    );
+    character.name = name;
 
-    const leftArm = new THREE.Mesh(
-      armGeometry,
-      uniformMaterial
-    );
+    character.add(model);
 
-    leftArm.position.set(-0.43, 1.42, 0);
-    leftArm.rotation.z = 0.12;
-    leftArm.castShadow = true;
-    group.add(leftArm);
+    const mixer = new THREE.AnimationMixer(model);
 
-    const rightArm = new THREE.Mesh(
-      armGeometry,
-      uniformMaterial
-    );
+    const animations = asset.animations || [];
 
-    rightArm.position.set(0.43, 1.42, 0);
-    rightArm.rotation.z = -0.12;
-    rightArm.castShadow = true;
-    group.add(rightArm);
+    const actions = {};
 
-    // Legs
-    const legGeometry = new THREE.CapsuleGeometry(
-      0.14,
-      0.65,
-      4,
-      8
-    );
+    const animationDefinitions = {
 
-    const leftLeg = new THREE.Mesh(
-      legGeometry,
-      darkMaterial
-    );
+      idle: ["idle", "standing"],
+      sit: ["sit", "sitting"],
+      stand: ["stand", "standing"],
+      walk: ["walk", "walking"],
+      run: ["run", "running", "sprint"],
+      shoot: ["shoot", "fire", "aim"],
+      reload: ["reload", "reloading"],
+      death: ["death", "die", "dead"],
+      jump: ["jump", "jumping"]
 
-    leftLeg.position.set(-0.17, 0.55, 0);
-    leftLeg.castShadow = true;
-    group.add(leftLeg);
+    };
 
-    const rightLeg = new THREE.Mesh(
-      legGeometry,
-      darkMaterial
-    );
+    for (const [state, keywords] of
+      Object.entries(animationDefinitions)) {
 
-    rightLeg.position.set(0.17, 0.55, 0);
-    rightLeg.castShadow = true;
-    group.add(rightLeg);
+      const clip = this.findAnimation(
+        animations,
+        keywords
+      );
 
-    // Boots
-    const bootGeometry = new THREE.BoxGeometry(
-      0.25,
-      0.15,
-      0.4
-    );
+      if (clip) {
 
-    const leftBoot = new THREE.Mesh(
-      bootGeometry,
-      bootMaterial
-    );
+        actions[state] = mixer.clipAction(clip);
 
-    leftBoot.position.set(-0.17, 0.13, -0.08);
-    group.add(leftBoot);
+      }
 
-    const rightBoot = new THREE.Mesh(
-      bootGeometry,
-      bootMaterial
-    );
+    }
 
-    rightBoot.position.set(0.17, 0.13, -0.08);
-    group.add(rightBoot);
+    // Character data
 
-    // Character information
-    group.userData = {
+    character.userData = {
+
       name,
       team,
       isPlayer,
+
       health: GAME_CONFIG.player.maxHealth,
       maxHealth: GAME_CONFIG.player.maxHealth,
+
       alive: true,
+
       state: "idle",
+
       isSeated: false,
       isMoving: false,
-      animationTime: Math.random() * Math.PI * 2,
 
-      parts: {
-        body,
-        head,
-        helmet,
-        leftArm,
-        rightArm,
-        leftLeg,
-        rightLeg,
-        leftBoot,
-        rightBoot
-      }
+      isCombatBot: false,
+
+      model,
+      mixer,
+      actions,
+
+      currentAction: null,
+
+      velocity: new THREE.Vector3(),
+
+      targetPosition: new THREE.Vector3(),
+
+      teamColor: team === "red"
+        ? TEAM_COLORS.RED
+        : TEAM_COLORS.BLUE
+
     };
-
-    group.traverse(object => {
-      if (object.isMesh) {
-        object.frustumCulled = true;
-      }
-    });
-
-    return group;
-  }
-
-  // ========================================
-  // CREATE CHARACTER USING EXTERNAL MODEL
-  // ========================================
-
-  createModelCharacter(modelName, options = {}) {
-
-    const characterAsset = assets.getModel(modelName);
-
-    if (!characterAsset) {
-      return this.createBasicCharacter(options);
-    }
-
-    const character = characterAsset.scene;
-
-    character.name = options.name || "Soldier";
-
-    character.userData = {
-      ...character.userData,
-      name: character.name,
-      team: options.team || "blue",
-      isPlayer: options.isPlayer || false,
-      health: GAME_CONFIG.player.maxHealth,
-      maxHealth: GAME_CONFIG.player.maxHealth,
-      alive: true,
-      state: "idle",
-      isSeated: false,
-      isMoving: false,
-      animationTime: 0
-    };
-
-    if (characterAsset.animations.length > 0) {
-
-      const mixer = new THREE.AnimationMixer(character);
-
-      character.userData.mixer = mixer;
-      character.userData.animations = characterAsset.animations;
-
-    }
-
-    character.traverse(object => {
-
-      if (object.isMesh) {
-        object.castShadow = true;
-        object.receiveShadow = true;
-      }
-
-    });
 
     return character;
+
   }
 
-  // ========================================
+  // ==================================================
+  // PLAY CHARACTER ANIMATION
+  // ==================================================
+
+  playAnimation(character, animationName, fadeTime = 0.2) {
+
+    if (!character) return;
+
+    const data = character.userData;
+
+    if (!data.actions) return;
+
+    const nextAction = data.actions[animationName];
+
+    if (!nextAction) {
+
+      console.warn(
+        `Animation "${animationName}" not found for ${data.name}`
+      );
+
+      return;
+
+    }
+
+    if (data.currentAction === nextAction) return;
+
+    const previousAction = data.currentAction;
+
+    nextAction.reset();
+
+    nextAction.enabled = true;
+
+    nextAction.setEffectiveWeight(1);
+
+    nextAction.setEffectiveTimeScale(1);
+
+    nextAction.setLoop(
+      animationName === "death" ||
+      animationName === "sit" ||
+      animationName === "reload"
+        ? THREE.LoopOnce
+        : THREE.LoopRepeat,
+      animationName === "death" ||
+      animationName === "sit" ||
+      animationName === "reload"
+        ? 1
+        : Infinity
+    );
+
+    nextAction.clampWhenFinished = true;
+
+    nextAction.fadeIn(fadeTime);
+
+    if (previousAction) {
+      previousAction.fadeOut(fadeTime);
+    }
+
+    nextAction.play();
+
+    data.currentAction = nextAction;
+
+    data.state = animationName;
+
+  }
+
+  // ==================================================
   // CREATE PLAYER
-  // ========================================
+  // ==================================================
 
   createPlayer() {
 
-    const player = this.createBasicCharacter({
-      name: "Player",
+    const player = this.createCharacter({
+
+      name: "KRITHIK",
       team: "blue",
       isPlayer: true
+
     });
 
     player.userData.health = 150;
     player.userData.maxHealth = 150;
 
+    player.userData.isSeated = true;
+
     this.player = player;
 
+    this.playAnimation(player, "sit");
+
     return player;
+
   }
 
-  // ========================================
-  // CREATE LOBBY CHARACTERS
-  // ========================================
+  // ==================================================
+  // CREATE LOBBY
+  // ==================================================
 
-  createLobbyCharacters(scene) {
+  async createLobbyCharacters(scene) {
+
+    await this.loadCharacterModel();
 
     this.lobbyCharacters = [];
 
     const totalBots = GAME_CONFIG.lobby.maleBots;
 
     const columns = 10;
-    const spacingX = 2.1;
-    const spacingZ = 2.5;
+
+    const spacingX = 2.3;
+    const spacingZ = 2.8;
 
     for (let i = 0; i < totalBots; i++) {
 
-      const character = this.createBasicCharacter({
+      const character = this.createCharacter({
+
         name: `Lobby Soldier ${i + 1}`,
         team: "blue"
+
       });
 
       const row = Math.floor(i / columns);
       const column = i % columns;
 
       character.position.set(
+
         (column - (columns - 1) / 2) * spacingX,
+
         0,
+
         row * spacingZ
+
       );
 
       character.userData.isSeated = true;
-      character.userData.state = "seated";
-
-      this.setSeatedPose(character);
 
       scene.add(character);
 
       this.lobbyCharacters.push(character);
 
+      this.playAnimation(character, "sit");
+
     }
 
-    // Player sits after the 39 bots
+    // Create the actual player separately.
+
     const player = this.createPlayer();
 
     player.position.set(0, 0, 8);
 
-    player.userData.isSeated = true;
-    player.userData.state = "seated";
-
-    this.setSeatedPose(player);
-
     scene.add(player);
 
     return {
+
       bots: this.lobbyCharacters,
       player
+
     };
+
   }
 
-  // ========================================
-  // SEATED CHARACTER POSE
-  // ========================================
-
-  setSeatedPose(character) {
-
-    const parts = character.userData.parts;
-
-    if (!parts) return;
-
-    parts.body.position.y = 0.95;
-    parts.head.position.y = 1.65;
-    parts.helmet.position.y = 1.72;
-
-    parts.leftArm.position.y = 1.02;
-    parts.rightArm.position.y = 1.02;
-
-    parts.leftLeg.position.y = 0.35;
-    parts.rightLeg.position.y = 0.35;
-
-    parts.leftLeg.rotation.x = -1.1;
-    parts.rightLeg.rotation.x = -1.1;
-
-    parts.leftBoot.position.y = 0.05;
-    parts.rightBoot.position.y = 0.05;
-
-    character.userData.isSeated = true;
-    character.userData.state = "seated";
-  }
-
-  // ========================================
-  // STAND UP
-  // ========================================
+  // ==================================================
+  // PLAYER STANDS UP
+  // ==================================================
 
   standCharacter(character) {
 
     if (!character) return;
 
-    const parts = character.userData.parts;
-
-    if (!parts) return;
-
-    parts.body.position.y = 1.35;
-    parts.head.position.y = 2.08;
-    parts.helmet.position.y = 2.15;
-
-    parts.leftArm.position.y = 1.42;
-    parts.rightArm.position.y = 1.42;
-
-    parts.leftLeg.position.y = 0.55;
-    parts.rightLeg.position.y = 0.55;
-
-    parts.leftLeg.rotation.x = 0;
-    parts.rightLeg.rotation.x = 0;
-
-    parts.leftBoot.position.y = 0.13;
-    parts.rightBoot.position.y = 0.13;
-
     character.userData.isSeated = false;
-    character.userData.state = "idle";
+
+    this.playAnimation(character, "stand");
+
+    // Return to idle after the stand animation.
+    // The update method handles the transition.
+
+    character.userData.state = "standing-up";
+
   }
 
-  // ========================================
+  // ==================================================
   // CREATE COMBAT CHARACTERS
-  // ========================================
+  // ==================================================
 
-  createCombatCharacters(scene) {
+  async createCombatCharacters(scene) {
+
+    await this.loadCharacterModel();
 
     this.combatCharacters = [];
 
     const blueCount = GAME_CONFIG.battle.blueBots;
+
     const redCount = GAME_CONFIG.battle.redBots;
 
-    // Blue team bots
+    // BLUE TEAM
+
     for (let i = 0; i < blueCount; i++) {
 
-      const bot = this.createBasicCharacter({
+      const bot = this.createCharacter({
+
         name: `Blue Combat Bot ${i + 1}`,
         team: "blue"
+
       });
 
-      bot.userData.state = "combat";
       bot.userData.isCombatBot = true;
+
+      bot.position.set(
+        -15 + Math.random() * 30,
+        0,
+        -15 + Math.random() * 30
+      );
 
       scene.add(bot);
 
       this.combatCharacters.push(bot);
+
+      this.playAnimation(bot, "idle");
+
     }
 
-    // Red team bots
+    // RED TEAM
+
     for (let i = 0; i < redCount; i++) {
 
-      const bot = this.createBasicCharacter({
+      const bot = this.createCharacter({
+
         name: `Red Combat Bot ${i + 1}`,
         team: "red"
+
       });
 
-      bot.userData.state = "combat";
       bot.userData.isCombatBot = true;
+
+      bot.position.set(
+        -15 + Math.random() * 30,
+        0,
+        -15 + Math.random() * 30
+      );
 
       scene.add(bot);
 
       this.combatCharacters.push(bot);
+
+      this.playAnimation(bot, "idle");
+
     }
 
     return this.combatCharacters;
-  }
-
-  // ========================================
-  // ANIMATION UPDATE
-  // ========================================
-
-  update(deltaTime) {
-
-    for (const character of this.combatCharacters) {
-
-      const mixer = character.userData.mixer;
-
-      if (mixer) {
-        mixer.update(deltaTime);
-      }
-
-      this.animateBasicCharacter(character, deltaTime);
-    }
-
-    if (this.player) {
-      this.animateBasicCharacter(this.player, deltaTime);
-    }
-
-    for (const character of this.lobbyCharacters) {
-      const mixer = character.userData.mixer;
-
-      if (mixer) {
-        mixer.update(deltaTime);
-      }
-    }
 
   }
 
-  // ========================================
-  // BASIC CHARACTER ANIMATION
-  // ========================================
+  // ==================================================
+  // CHARACTER MOVEMENT STATE
+  // ==================================================
 
-  animateBasicCharacter(character, deltaTime) {
+  setMovementState(character, moving, sprinting = false) {
 
-    const data = character.userData;
-
-    const parts = data.parts;
-
-    if (!parts || !data.alive || data.isSeated) {
+    if (!character || !character.userData.alive) {
       return;
     }
 
-    data.animationTime += deltaTime;
+    character.userData.isMoving = moving;
 
-    if (data.isMoving) {
+    if (!moving) {
 
-      const swing = Math.sin(data.animationTime * 9) * 0.45;
+      this.playAnimation(character, "idle");
 
-      parts.leftLeg.rotation.x = swing;
-      parts.rightLeg.rotation.x = -swing;
+    } else if (sprinting) {
 
-      parts.leftArm.rotation.x = -swing * 0.7;
-      parts.rightArm.rotation.x = swing * 0.7;
+      this.playAnimation(character, "run");
 
     } else {
 
-      parts.leftLeg.rotation.x = THREE.MathUtils.damp(
-        parts.leftLeg.rotation.x,
-        0,
-        8,
-        deltaTime
-      );
-
-      parts.rightLeg.rotation.x = THREE.MathUtils.damp(
-        parts.rightLeg.rotation.x,
-        0,
-        8,
-        deltaTime
-      );
+      this.playAnimation(character, "walk");
 
     }
 
   }
 
-  // ========================================
+  // ==================================================
+  // UPDATE ANIMATIONS
+  // ==================================================
+
+  update(deltaTime) {
+
+    const allCharacters = [
+
+      ...this.lobbyCharacters,
+      ...this.combatCharacters
+
+    ];
+
+    if (this.player) {
+      allCharacters.push(this.player);
+    }
+
+    for (const character of allCharacters) {
+
+      const data = character.userData;
+
+      if (!data.mixer || !data.alive) continue;
+
+      data.mixer.update(deltaTime);
+
+      // Complete the standing transition.
+
+      if (
+        data.state === "standing-up" &&
+        data.currentAction &&
+        data.currentAction.time >=
+          data.currentAction.getClip().duration
+      ) {
+
+        this.playAnimation(character, "idle");
+
+      }
+
+    }
+
+  }
+
+  // ==================================================
   // REMOVE COMBAT CHARACTERS
-  // ========================================
+  // ==================================================
 
   clearCombatCharacters(scene) {
 
@@ -544,41 +636,48 @@ class CharacterManager {
 
       scene.remove(character);
 
-      character.traverse(object => {
-
-        if (object.isMesh) {
-          // Shared materials and geometries are retained.
-          // They are disposed when their owner is destroyed.
-        }
-
-      });
+      character.userData.mixer?.stopAllAction();
 
     }
 
     this.combatCharacters = [];
+
   }
 
-  // ========================================
-  // DISPOSE MANAGER
-  // ========================================
+  // ==================================================
+  // CLEAN UP
+  // ==================================================
 
   dispose(scene) {
 
     this.clearCombatCharacters(scene);
 
     for (const character of this.lobbyCharacters) {
+
       scene.remove(character);
+
+      character.userData.mixer?.stopAllAction();
+
     }
 
     this.lobbyCharacters = [];
 
     if (this.player) {
+
       scene.remove(this.player);
+
+      this.player.userData.mixer?.stopAllAction();
+
       this.player = null;
+
     }
 
   }
 
 }
+
+// ==================================================
+// EXPORT
+// ==================================================
 
 export const characters = new CharacterManager();
